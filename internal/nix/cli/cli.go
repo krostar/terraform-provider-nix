@@ -1,11 +1,12 @@
-package nixcli
+// Package cli implements nix.Client by shelling out to the nix command-line interface.
+package cli
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -13,191 +14,214 @@ import (
 	"github.com/krostar/terraform-provider-nix/internal/nix"
 )
 
-type cli struct{}
+type nixCLIClient struct {
+	binPath                   string
+	extraExperimentalFeatures []string
+}
+
+// Config configures the nix CLI implementation.
+type Config struct {
+	// BinPath is the path to the nix binary. Defaults to "nix" (looked up on PATH).
+	BinPath string
+	// ExtraExperimentalFeatures are appended to the always-enabled "nix-command" and "flakes".
+	ExtraExperimentalFeatures []string
+}
 
 // New creates a new nix implementation backed by the nix command line interface.
-func New() nix.Nix {
-	return new(cli)
-}
-
-func (cli) runNixCmd(ctx context.Context, additionalEnv []string, subcommand string, args ...string) (io.Reader, error) {
-	command := strings.Join(append([]string{
-		"nix",
-		subcommand,
-		"--no-update-lock-file",
-		"--no-write-lock-file",
-	}, args...), " ")
-	cmd := exec.CommandContext(ctx, "bash", "-c", command) //nolint: gosec // even if some commands uses variables from callers, it is only the nix cli arguments, not the command executed.
-	cmd.Env = append(os.Environ(), additionalEnv...)
-
-	var stdOut bytes.Buffer
-	cmd.Stdout = &stdOut
-	var stdErr bytes.Buffer
-	cmd.Stderr = &stdErr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("unable to execute command %q: %v (stderr = %s)", err, command, stdErr.String())
+func New(cfg Config) nix.Client {
+	if cfg.BinPath == "" {
+		cfg.BinPath = "nix"
 	}
 
-	return &stdOut, nil
+	return &nixCLIClient{
+		binPath: cfg.BinPath,
+		extraExperimentalFeatures: append(
+			[]string{"nix-command", "flakes"},
+			cfg.ExtraExperimentalFeatures...,
+		),
+	}
 }
 
-func (c cli) EvaluateExpression(ctx context.Context, req nix.EvaluateRequest) (json.RawMessage, error) {
-	args := []string{req.Installable, "--json"}
-	if req.Apply != nil {
-		args = append(args, "--apply "+*req.Apply)
+// Evaluate runs "nix eval" on the request's installable and decodes the JSON result into dest.
+func (cli *nixCLIClient) Evaluate(ctx context.Context, req nix.EvaluateRequest, dest any) error {
+	if req.Installable.String() == "" {
+		return errors.New("invalid request: installable must be provided")
 	}
 
-	raw, err := c.runNixCmd(ctx, nil, "eval", args...)
+	args := []string{"--json"}
+	if req.ApplyFunc != "" {
+		args = append(args, "--apply", req.ApplyFunc)
+	}
+
+	if req.Impure {
+		args = append(args, "--impure")
+	}
+
+	if req.ReadOnly {
+		args = append(args, "--read-only")
+	}
+
+	installableArgs, err := installableToArgs(req.Installable)
 	if err != nil {
+		return fmt.Errorf("unable to map installable to args: %w", err)
+	}
+
+	args = append(args, installableArgs...)
+
+	return cli.runNixCmd(ctx, dest, nil, "eval", args...)
+}
+
+// Build runs "nix build" on the request's installable and returns the resulting derivation and its
+// outputs. A dry-run computes them without realizing the outputs.
+func (cli *nixCLIClient) Build(ctx context.Context, req nix.BuildRequest) (*nix.BuildResult, error) {
+	if req.Installable.String() == "" {
+		return nil, errors.New("invalid request: installable must be provided")
+	}
+
+	args := []string{"--no-link", "--json"}
+	if req.DryRun {
+		args = append(args, "--dry-run")
+	}
+
+	installableArgs, err := installableToArgs(req.Installable)
+	if err != nil {
+		return nil, fmt.Errorf("unable to map installable to args: %w", err)
+	}
+
+	args = append(args, installableArgs...)
+
+	var output []cmdBuildOutput
+	if err := cli.runNixCmd(ctx, &output, nil, "build", args...); err != nil {
 		return nil, err
 	}
 
-	var msg json.RawMessage
-	if err := json.NewDecoder(raw).Decode(&msg); err != nil {
-		return nil, err
+	switch len(output) {
+	case 1:
+		result := output[0].dto()
+		return &result, nil
+	case 0:
+		return nil, fmt.Errorf("no derivation built for installable %q", req.Installable)
+	default:
+		return nil, fmt.Errorf("unhandled: found more than one derivation for installable %q", req.Installable)
 	}
-
-	return msg, nil
 }
 
-func (c cli) Build(ctx context.Context, installable string) (*nix.StorePath, error) {
-	stdout, err := c.runNixCmd(ctx, nil, "build", "--no-link", "--json", installable)
-	if err != nil {
-		return nil, err
-	}
+// Copy runs "nix copy" to transfer the requested installables' closures between the source and destination stores.
+func (cli *nixCLIClient) Copy(ctx context.Context, req nix.CopyRequest) error {
+	var args []string
 
-	var derivation cmdBuildDerivationOutputDerivation
-	{
-		var derivations cmdBuildDerivationOutput
-		switch err := json.NewDecoder(stdout).Decode(&derivations); {
-		case err == nil && len(derivations) == 1:
-			for _, d := range derivations {
-				derivation = d
-			}
-		case err == nil && len(derivations) == 0:
-			return nil, fmt.Errorf("no derivation built for installable %q", installable)
-		case err == nil && len(derivations) > 1:
-			return nil, fmt.Errorf("unhandled: found more than one derivation for installable %q", installable)
-		default:
-			return nil, fmt.Errorf("unable to decode shell to stdout: %v", err)
-		}
-	}
-
-	return &nix.StorePath{
-		Derivation: derivation.DrvPath,
-		Output:     derivation.outputPath(),
-	}, nil
-}
-
-func (c cli) DescribeDerivation(ctx context.Context, installable string) (*nix.Derivation, error) {
-	stdout, err := c.runNixCmd(ctx, nil, "derivation show", installable)
-	if err != nil {
-		return nil, err
-	}
-
-	var (
-		derivation     cmdDerivationShowOutputDerivation
-		derivationPath string
-	)
-	{
-		var derivations cmdDerivationShowOutput
-		switch err := json.NewDecoder(stdout).Decode(&derivations); {
-		case err == nil && len(derivations) == 1:
-			for key, value := range derivations {
-				derivationPath = key
-				derivation = value
-			}
-
-		case err == nil && len(derivations) == 0:
-			return nil, fmt.Errorf("no store path provided for installable %q", installable)
-		case err == nil && len(derivations) > 1:
-			return nil, fmt.Errorf("found more than one store paths for installable %q", installable)
-		default:
-			return nil, fmt.Errorf("unable to decode command output: %v", err)
-		}
-	}
-
-	return &nix.Derivation{
-		Name: derivation.Name,
-		Path: nix.StorePath{
-			Derivation: derivationPath,
-			Output:     derivation.outputPath(),
-		},
-		System: derivation.System,
-	}, nil
-}
-
-func (c cli) GetStorePath(ctx context.Context, installable string) (bool, *nix.StorePath, error) {
-	stdout, err := c.runNixCmd(ctx, nil, "path-info", "--json", installable)
-	if err != nil {
-		return false, nil, err
-	}
-
-	var storePath cmdPathInfoOutputStorePath
-	{
-		var pathInfo cmdPathInfoOutput
-		switch err := json.NewDecoder(stdout).Decode(&pathInfo); {
-		case err == nil && len(pathInfo) == 1:
-			storePath = pathInfo[0]
-		case err == nil && len(pathInfo) == 0:
-			return false, nil, fmt.Errorf("no store path provided for installable %q", installable)
-		case err == nil && len(pathInfo) > 1:
-			return false, nil, fmt.Errorf("found more than one store paths for installable %q", installable)
-		default:
-			return false, nil, fmt.Errorf("unable to decode command output: %v", err)
-		}
-	}
-
-	return storePath.Valid, &nix.StorePath{
-		Derivation: storePath.Deriver,
-		Output:     storePath.Path,
-	}, nil
-}
-
-func (c cli) CopyStorePath(ctx context.Context, req nix.CopyRequest) error {
-	args := []string{req.Installable}
-	if req.From != nil {
-		args = append(args, "--from "+*req.From)
-	}
-	if req.To != nil {
-		args = append(args, "--to "+*req.To)
-	}
-	if req.CheckSignature != nil && !*req.CheckSignature {
-		args = append(args, "--no-check-sigs")
-	}
-	if req.SubstituteOnDestination != nil && *req.SubstituteOnDestination {
+	if req.SubstituteOnDestination {
 		args = append(args, "--substitute-on-destination")
 	}
 
-	var env []string
-	if len(req.SSHOptions) > 0 {
-		env = []string{"NIX_SSHOPTS=" + strings.Join(req.SSHOptions, " ")}
+	if !req.CheckSignatures {
+		args = append(args, "--no-check-sigs")
 	}
 
-	_, err := c.runNixCmd(ctx, env, "copy", args...)
-	return err
+	if req.ApplyOnDerivation {
+		args = append(args, "--derivation")
+	}
+
+	if req.FromStore != nil {
+		args = append(args, "--from", storeTargetToArg(req.FromStore))
+	}
+
+	if req.ToStore != nil {
+		args = append(args, "--to", storeTargetToArg(req.ToStore))
+	}
+
+	installablesArgs, err := installableToArgs(req.Installables...)
+	if err != nil {
+		return fmt.Errorf("unable to map installables to args: %w", err)
+	}
+
+	args = append(args, installablesArgs...)
+
+	var env []string
+	if len(req.SSHParameters) != 0 {
+		env = append(env, "NIX_SSHOPTS="+strings.Join(req.SSHParameters, " "))
+	}
+
+	return cli.runNixCmd(ctx, nil, env, "copy", args...)
 }
 
-func (c cli) RemoteStorePathExists(ctx context.Context, req nix.RemoteStorePathExistsRequest) (bool, error) {
-	args := []string{
-		"--offline",
-		"--from " + req.Store,
-		"--to " + req.Store,
-		req.Installable,
+// VerifyStorePath runs "nix path-info" against the target store and reports whether every requested
+// installable is present and valid there.
+func (cli *nixCLIClient) VerifyStorePath(ctx context.Context, req nix.VerifyStorePathRequest) (bool, error) {
+	if len(req.Installables) == 0 {
+		return false, errors.New("invalid request: at least one installable must be provided")
 	}
+
+	args := []string{"--json"}
+	if req.ApplyOnDerivation {
+		args = append(args, "--derivation")
+	}
+
+	if req.Store != nil {
+		args = append(args, "--store", storeTargetToArg(req.Store))
+	}
+
+	installableArgs, err := installableToArgs(req.Installables...)
+	if err != nil {
+		return false, fmt.Errorf("unable to map installables to args: %w", err)
+	}
+
+	args = append(args, installableArgs...)
 
 	var env []string
-	if len(req.SSHOptions) > 0 {
-		env = []string{"NIX_SSHOPTS=" + strings.Join(req.SSHOptions, " ")}
+	if len(req.SSHParameters) != 0 {
+		env = append(env, "NIX_SSHOPTS="+strings.Join(req.SSHParameters, " "))
 	}
 
-	switch _, err := c.runNixCmd(ctx, env, "copy", args...); { // this can never work
-	case err == nil:
-		return true, nil
-	case strings.Contains(err.Error(), "is required, but there is no substituter that can build it"):
-		return false, nil
-	default:
+	var output []cmdPathInfoOutput
+	if err := cli.runNixCmd(ctx, &output, env, "path-info", args...); err != nil {
 		return false, err
 	}
+
+	if len(output) == 0 {
+		return false, nil
+	}
+
+	for _, path := range output {
+		if !path.Valid {
+			return false, nil
+		}
+	}
+
+	return true, nil
+}
+
+// runNixCmd executes a nix subcommand. Every value is passed as a distinct argv element (no
+// shell is involved), so callers never need to quote or escape installables, store URLs, or
+// expressions. subcommand may contain several space-separated tokens (e.g. "derivation show").
+// When dest is non-nil, the command's stdout is JSON-decoded into it.
+func (cli *nixCLIClient) runNixCmd(ctx context.Context, dest any, additionalEnv []string, subcommand string, args ...string) error {
+	subcommands := strings.Fields(subcommand)
+
+	argv := make([]string, 0, len(args)+len(subcommands)+4)
+	argv = append(argv, "--extra-experimental-features", strings.Join(cli.extraExperimentalFeatures, " "))
+	argv = append(argv, subcommands...)
+	argv = append(argv, "--no-update-lock-file", "--no-write-lock-file")
+	argv = append(argv, args...)
+
+	cmd := exec.CommandContext(ctx, cli.binPath, argv...) //nolint:gosec // arguments are provider-controlled nix CLI flags/installables, not arbitrary shell input, and are passed as distinct argv elements (no shell).
+
+	cmd.Env = append(os.Environ(), additionalEnv...)
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("unable to execute command %q: %w (stderr = %s)", cli.binPath+" "+strings.Join(argv, " "), err, stderr.String())
+	}
+
+	if dest != nil {
+		if err := json.NewDecoder(&stdout).Decode(dest); err != nil {
+			return fmt.Errorf("unable to parse json output: %w", err)
+		}
+	}
+
+	return nil
 }

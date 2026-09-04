@@ -1,14 +1,16 @@
+// Package provider implements the terraform-plugin-framework provider for nix.
 package provider
 
 import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
-	"github.com/hashicorp/terraform-plugin-framework/function"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/krostar/terraform-provider-nix/internal/nix"
 	nixcli "github.com/krostar/terraform-provider-nix/internal/nix/cli"
 )
 
@@ -18,56 +20,77 @@ func New(version string) func() provider.Provider {
 }
 
 type (
-	nixProvider      struct{ version string }
-	nixProviderModel struct{}
+	nixProvider struct {
+		version string
+		// client, when non-nil, is used instead of building a nix CLI client.
+		// It only use so tests can drive the full terraform lifecycle against a fake nix backend.
+		client nix.Client
+	}
+	nixProviderModel struct {
+		NixBinPath                types.String `tfsdk:"nix_bin_path"`
+		ExtraExperimentalFeatures types.List   `tfsdk:"extra_experimental_features"`
+	}
 )
 
-// Metadata implements provider.Provider for terraform plugin framework.
 func (p *nixProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
 	resp.TypeName = "nix"
 	resp.Version = p.version
 }
 
-// Schema implements provider.Provider for terraform plugin framework.
 func (*nixProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
-	resp.Schema = schema.Schema{Description: "Interact with nix."}
+	resp.Schema = schema.Schema{
+		Description: "Interact with nix.",
+		Attributes: map[string]schema.Attribute{
+			"nix_bin_path": schema.StringAttribute{
+				MarkdownDescription: "Path to the `nix` binary. Defaults to `nix` (looked up on `PATH`).",
+				Optional:            true,
+			},
+			"extra_experimental_features": schema.ListAttribute{
+				MarkdownDescription: "Experimental features to enable in addition to the always-required `nix-command` and `flakes` (passed via `--extra-experimental-features`).",
+				ElementType:         types.StringType,
+				Optional:            true,
+			},
+		},
+	}
 }
 
-// Configure implements provider.Provider for terraform plugin framework.
-func (*nixProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
+func (p *nixProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
 	var config nixProviderModel
-
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	nixCLI := nixcli.New()
+	var extraExperimentalFeatures []string
+	resp.Diagnostics.Append(config.ExtraExperimentalFeatures.ElementsAs(ctx, &extraExperimentalFeatures, false)...)
 
-	resp.DataSourceData = nixCLI
-	resp.ResourceData = nixCLI
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	nixClient := p.client
+	if nixClient == nil {
+		nixClient = nixcli.New(nixcli.Config{
+			BinPath:                   config.NixBinPath.ValueString(),
+			ExtraExperimentalFeatures: extraExperimentalFeatures,
+		})
+	}
+
+	resp.DataSourceData = nixClient
+	resp.ResourceData = nixClient
 }
 
-// Resources implements provider.Provider for terraform plugin framework.
 func (*nixProvider) Resources(context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
-		newResourceStorePath,
-		newResourceStorePathCopy,
+		newResourceLocalStorePath,
+		newResourceSyncedStorePath,
 	}
 }
 
-// DataSources implements provider.Provider for terraform plugin framework.
 func (*nixProvider) DataSources(context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
-		newDataSourceDerivation,
 		newDataSourceEval,
-	}
-}
-
-// Functions implements provider.ProviderWithFunctions for terraform plugin framework.
-func (*nixProvider) Functions(context.Context) []func() function.Function {
-	return []func() function.Function{
-		newFunctionFlakeNixosConfiguration,
-		newFunctionSystemToAMIArchitecture,
+		newDataSourceSystem,
 	}
 }

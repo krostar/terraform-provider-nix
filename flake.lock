@@ -1,12 +1,33 @@
 {
   "nodes": {
-    "nixpkgs-unstable": {
+    "haumea": {
+      "inputs": {
+        "nixpkgs": [
+          "synergy",
+          "nixpkgs"
+        ]
+      },
       "locked": {
-        "lastModified": 1715499532,
-        "narHash": "sha256-9UJLb8rdi2VokYcfOBQHUzP3iNxOPNWcbK++ENElpk0=",
+        "lastModified": 1787503743,
+        "narHash": "sha256-+j7OOYezVrLpPQTUoSv6vlz551Zh+GbCg0tkjaJpDg4=",
+        "owner": "nix-community",
+        "repo": "haumea",
+        "rev": "252218e686de786f45311c323e105bd4340c2179",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "haumea",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1788372231,
+        "narHash": "sha256-7aqErvrAEz/5OcPA5p3M+tVOqeYc4oJXkNIPXfCqxAw=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "af8b9db5c00f1a8e4b83578acc578ff7d823b786",
+        "rev": "9387b3fcc0c23c86661636da63faabad4235a0a6",
         "type": "github"
       },
       "original": {
@@ -18,7 +39,52 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs-unstable": "nixpkgs-unstable"
+        "nixpkgs": [
+          "synergy",
+          "nixpkgs"
+        ],
+        "synergy": "synergy"
+      }
+    },
+    "synergy": {
+      "inputs": {
+        "haumea": "haumea",
+        "nixpkgs": "nixpkgs",
+        "treefmt": "treefmt"
+      },
+      "locked": {
+        "lastModified": 1788521380,
+        "narHash": "sha256-+a74i7oI56LVEqwONPToLY5k9lR/SDYerPSVu0S072A=",
+        "owner": "krostar",
+        "repo": "synergy",
+        "rev": "b410072b54f4b9881c790fe950991d929ca56ae4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "krostar",
+        "repo": "synergy",
+        "type": "github"
+      }
+    },
+    "treefmt": {
+      "inputs": {
+        "nixpkgs": [
+          "synergy",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1786901030,
+        "narHash": "sha256-WSFCsDSE5ffgD2MqzkM2CYjeFiKhRF/dJUN8uedb6YE=",
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "rev": "27b3b12a8e6375f28ebe122f07d230ca5459bbfa",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "type": "github"
       }
     }
   },
