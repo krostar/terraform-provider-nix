@@ -71,10 +71,16 @@ func (p *nixProvider) Configure(ctx context.Context, req provider.ConfigureReque
 
 	nixClient := p.client
 	if nixClient == nil {
-		nixClient = nixcli.New(nixcli.Config{
+		client, err := nixcli.New(nixcli.Config{
 			BinPath:                   config.NixBinPath.ValueString(),
 			ExtraExperimentalFeatures: extraExperimentalFeatures,
 		})
+		if err != nil {
+			resp.Diagnostics.AddError("unable to initialize nix client", err.Error())
+			return
+		}
+
+		nixClient = client
 	}
 
 	resp.DataSourceData = nixClient

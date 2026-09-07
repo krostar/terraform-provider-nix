@@ -13,7 +13,9 @@ import (
 )
 
 func Test_Build(t *testing.T) {
-	client := nixcli.New(nixcli.Config{})
+	client, err := nixcli.New(nixcli.Config{})
+	test.Require(t, err == nil, err)
+
 	helloFlake := nix.InstallableFlakeOutput("nixpkgs#hello")
 
 	resultFlake, err := client.Build(t.Context(), nix.BuildRequest{Installable: helloFlake})
@@ -43,7 +45,8 @@ func Test_Build(t *testing.T) {
 }
 
 func Test_VerifyStorePath(t *testing.T) {
-	client := nixcli.New(nixcli.Config{})
+	client, err := nixcli.New(nixcli.Config{})
+	test.Require(t, err == nil, err)
 
 	t.Run("ok", func(t *testing.T) {
 		result, err := client.Build(t.Context(), nix.BuildRequest{Installable: nix.InstallableFlakeOutput("nixpkgs#hello")})
@@ -76,7 +79,8 @@ func Test_VerifyStorePath(t *testing.T) {
 }
 
 func Test_Evaluate(t *testing.T) {
-	client := nixcli.New(nixcli.Config{})
+	client, err := nixcli.New(nixcli.Config{})
+	test.Require(t, err == nil, err)
 
 	t.Run("expr", func(t *testing.T) {
 		var system string
@@ -109,8 +113,9 @@ func Test_Evaluate(t *testing.T) {
 	})
 }
 
-func Test_CopyToFileStore(t *testing.T) {
-	client := nixcli.New(nixcli.Config{})
+func Test_Copy(t *testing.T) {
+	client, err := nixcli.New(nixcli.Config{})
+	test.Require(t, err == nil, err)
 
 	result, err := client.Build(t.Context(), nix.BuildRequest{Installable: nix.InstallableFlakeOutput("nixpkgs#hello")})
 	test.Require(t, err == nil, err)

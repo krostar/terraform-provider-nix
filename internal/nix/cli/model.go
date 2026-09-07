@@ -26,14 +26,50 @@ func (out cmdBuildOutput) dto() nix.BuildResult {
 	}
 }
 
-type cmdPathInfoOutput struct {
-	Ca               string   `json:"ca"`
-	NarHash          string   `json:"narHash"`
-	NarSize          int      `json:"narSize"`
-	Path             string   `json:"path"`
-	References       []string `json:"references"`
-	RegistrationTime int      `json:"registrationTime"`
-	Valid            bool     `json:"valid"`
+// cmdPathInfoLixOutput is one entry of Lix's "nix path-info --json" output, which is an array of
+// path-info objects each carrying an explicit "valid" field.
+type cmdPathInfoLixOutput struct {
+	Valid bool `json:"valid"`
+}
+
+type cmdPathInfoLixOutputs []cmdPathInfoLixOutput
+
+// Valid reports whether every requested path is present and valid.
+func (o cmdPathInfoLixOutputs) Valid() bool {
+	if len(o) == 0 {
+		return false
+	}
+
+	for _, output := range o {
+		if !output.Valid {
+			return false
+		}
+	}
+
+	return true
+}
+
+// cmdPathInfoNixOutputs decodes upstream Nix's "nix path-info --json --json-format 1" output, which
+// is an object keyed by store path. The value is null when the path is absent/invalid and a JSON
+// object when it is present and valid. Unlike Lix, Nix emits no "valid" field, so presence alone is
+// the signal; the object's contents are irrelevant here, hence the empty value type.
+type cmdPathInfoNixOutputs map[string]*cmdPathInfoNixOutput
+
+type cmdPathInfoNixOutput struct{}
+
+// Valid reports whether every requested path is present, i.e. no entry is null.
+func (o cmdPathInfoNixOutputs) Valid() bool {
+	if len(o) == 0 {
+		return false
+	}
+
+	for _, output := range o {
+		if output == nil {
+			return false
+		}
+	}
+
+	return true
 }
 
 // storeTargetToArg builds the store URL passed to nix for a StoreTarget. When URL is set it is

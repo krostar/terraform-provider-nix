@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -8,6 +9,42 @@ import (
 
 	"github.com/krostar/terraform-provider-nix/internal/nix"
 )
+
+func Test_cmdPathInfoLixOutputs_Valid(t *testing.T) {
+	for name, tt := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"all valid":   {raw: `[{"path":"/nix/store/aaa","valid":true},{"path":"/nix/store/bbb","valid":true}]`, want: true},
+		"one invalid": {raw: `[{"path":"/nix/store/aaa","valid":true},{"path":"/nix/store/bbb","valid":false}]`, want: false},
+		"empty":       {raw: `[]`, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out cmdPathInfoLixOutputs
+			test.Require(t, json.Unmarshal([]byte(tt.raw), &out) == nil)
+			test.Assert(t, out.Valid() == tt.want, "raw=%s", tt.raw)
+		})
+	}
+}
+
+func Test_cmdPathInfoNixOutputs_Valid(t *testing.T) {
+	// Nix (>= 2.34, --json-format 1) returns an object keyed by store path; null means the
+	// path is absent/invalid, a present object means it is valid.
+	for name, tt := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"all valid":  {raw: `{"/nix/store/aaa":{"narSize":1},"/nix/store/bbb":{"narSize":2}}`, want: true},
+		"one absent": {raw: `{"/nix/store/aaa":{"narSize":1},"/nix/store/bbb":null}`, want: false},
+		"empty":      {raw: `{}`, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out cmdPathInfoNixOutputs
+			test.Require(t, json.Unmarshal([]byte(tt.raw), &out) == nil)
+			test.Assert(t, out.Valid() == tt.want, "raw=%s", tt.raw)
+		})
+	}
+}
 
 func Test_storeTargetToArg(t *testing.T) {
 	for name, tt := range map[string]struct {
