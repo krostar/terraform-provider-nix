@@ -41,7 +41,10 @@
       trivy.enable = true;
     };
 
-    testers.go.enable = true;
+    testers.go = {
+      enable = true;
+      timeout = lib.mkForce "5m";
+    };
   };
 
   dev = {
