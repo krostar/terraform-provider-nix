@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
@@ -40,7 +41,7 @@ func (*resourceSyncedStorePath) Schema(_ context.Context, _ resource.SchemaReque
 		Description: "Copy a store path closure between two Nix stores.",
 		Attributes: map[string]schema.Attribute{
 			"installable": schema.SingleNestedAttribute{
-				MarkdownDescription: "Nix installable (store path) to synchronize. Exactly one field must be set.",
+				MarkdownDescription: "Nix installable to synchronize. Exactly one field must be set. A `store_path` must already be valid in the source store; any other installable is built in the local store first and its outputs are copied, which requires `from_store` to be omitted.",
 				Required:            true,
 				Attributes:          resourceInstallableAttributes(),
 				PlanModifiers:       []planmodifier.Object{objectplanmodifier.RequiresReplace()},
@@ -117,19 +118,13 @@ func (r *resourceSyncedStorePath) Create(ctx context.Context, req resource.Creat
 		return
 	}
 
-	valid, err := r.nix.VerifyStorePath(ctx, nix.VerifyStorePathRequest{Installables: []nix.Installable{installable}, Store: fromStore, SSHParameters: sshParameters})
-	if err != nil {
-		resp.Diagnostics.AddError("Unable to verify store path in source store", err.Error())
-		return
-	}
-
-	if !valid {
-		resp.Diagnostics.AddError("Store path missing in source store", fmt.Sprintf("Store path %q does not exist or is invalid in the source store.", installable))
+	installables := r.resolveInstallable(ctx, installable, fromStore, sshParameters, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	if err := r.nix.Copy(ctx, nix.CopyRequest{
-		Installables:            []nix.Installable{installable},
+		Installables:            installables,
 		FromStore:               fromStore,
 		ToStore:                 toStore,
 		SubstituteOnDestination: plan.SubstituteOnDestination.ValueBool(),
@@ -191,4 +186,42 @@ func (*resourceSyncedStorePath) Delete(_ context.Context, _ resource.DeleteReque
 		"Delete operation is a no-op for the nix provider.",
 		"Nothing is removed from the destination store. Use nix-collect-garbage on the destination if needed.",
 	)
+}
+
+// resolveInstallable returns the store paths to copy. A store path is copied as is and must already
+// be valid in the source store; any other installable is realized in the local store first, so a
+// machine that never built it (a fresh CI runner) still has something to copy.
+func (r *resourceSyncedStorePath) resolveInstallable(ctx context.Context, installable nix.Installable, fromStore *nix.StoreTarget, sshParameters []string, diags *diag.Diagnostics) []nix.Installable {
+	if installable.Type() == nix.InstallableTypeStorePath {
+		valid, err := r.nix.VerifyStorePath(ctx, nix.VerifyStorePathRequest{Installables: []nix.Installable{installable}, Store: fromStore, SSHParameters: sshParameters})
+		if err != nil {
+			diags.AddError("Unable to verify store path in source store", err.Error())
+			return nil
+		}
+
+		if !valid {
+			diags.AddError("Store path missing in source store", fmt.Sprintf("Store path %q does not exist or is invalid in the source store.", installable))
+			return nil
+		}
+
+		return []nix.Installable{installable}
+	}
+
+	if fromStore != nil {
+		diags.AddError("Installable cannot be realized in a remote source store", fmt.Sprintf("Installable %q is not a store path and from_store is set: only the local store can build it. Omit from_store, or pass the built store path instead.", installable))
+		return nil
+	}
+
+	result, err := r.nix.Build(ctx, nix.BuildRequest{Installable: installable})
+	if err != nil {
+		diags.AddError("Unable to build installable", err.Error())
+		return nil
+	}
+
+	installables := make([]nix.Installable, 0, len(result.Outputs))
+	for _, storePath := range result.Outputs {
+		installables = append(installables, nix.InstallableStorePath(storePath.String()))
+	}
+
+	return installables
 }
