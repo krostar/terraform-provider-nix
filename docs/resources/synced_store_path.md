@@ -49,7 +49,7 @@ resource "nix_synced_store_path" "cache" {
 
 ### Required
 
-- `installable` (Attributes) Nix installable (store path) to synchronize. Exactly one field must be set. (see [below for nested schema](#nestedatt--installable))
+- `installable` (Attributes) Nix installable to synchronize. Exactly one field must be set. A `store_path` must already be valid in the source store; any other installable is built in the local store first and its outputs are copied, which requires `from_store` to be omitted. (see [below for nested schema](#nestedatt--installable))
 
 ### Optional
 
